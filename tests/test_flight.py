@@ -67,3 +67,31 @@ def test_report_contains_key_sections():
                         openrocket_apogee=350.0)
     for needle in ["Technical summary", "Apogee", "OpenRocket", "Monte Carlo", "Limitations"]:
         assert needle in text
+
+
+def test_sensitivity_signs_and_shares():
+    from solidprop.dispersion import sensitivity
+    curve = load_eng(DATA)
+    res = run_monte_carlo(curve, ROCKET, DispersionSpec(), n=150, seed=3)
+    sens = sensitivity(res)
+    assert sens["impulse"]["correlation"] > 0.0   # more impulse, higher apogee
+    assert sens["mass"]["correlation"] < 0.0      # heavier, lower apogee
+    assert sens["cd"]["correlation"] < 0.0        # more drag, lower apogee
+    assert math.isclose(sum(v["variance_share"] for v in sens.values()), 1.0, rel_tol=1e-9)
+
+
+def test_sensitivity_zero_dispersion_input_has_zero_share():
+    from solidprop.dispersion import sensitivity
+    curve = load_eng(DATA)
+    res = run_monte_carlo(curve, ROCKET, DispersionSpec(impulse=0.03, mass=0.0, cd=0.0), n=60, seed=5)
+    sens = sensitivity(res)
+    assert sens["mass"]["variance_share"] == 0.0 and sens["cd"]["variance_share"] == 0.0
+    assert math.isclose(sens["impulse"]["variance_share"], 1.0, rel_tol=1e-9)
+
+
+def test_apogee_is_converged_in_time_step():
+    """Halving the integration step should barely change the apogee (< 1 %)."""
+    curve = load_eng(DATA)
+    coarse = simulate_ascent(curve, ROCKET, dt=0.005).apogee
+    fine = simulate_ascent(curve, ROCKET, dt=0.001).apogee
+    assert abs(coarse - fine) / fine < 0.01

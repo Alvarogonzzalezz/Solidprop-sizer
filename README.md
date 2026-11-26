@@ -17,7 +17,7 @@ performance and propagates the uncertainty to the apogee. No coding is needed to
 | **Curve comparison** | Overlay several curves of the same motor, quantify the spread between them and flag inconsistent files |
 | **Motor comparison** | Fly the same rocket with different motors and rank them (apogee, max speed, acceleration, rail exit speed) |
 | **Flight** | 1-DOF vertical ascent: apogee, max velocity, max acceleration, thrust-to-weight, rail exit speed |
-| **Dispersion** | Monte Carlo on impulse, mass and Cd; also uses the impulse spread measured between real curves |
+| **Dispersion** | Monte Carlo on impulse, mass and Cd; uses the impulse spread measured between real curves; shows which input drives the apogee scatter |
 | **Nozzle design** | Ideal isentropic nozzle sizing (Isp, thrust, mass flow, exit Mach) |
 | **Report** | Automatic Markdown technical summary |
 

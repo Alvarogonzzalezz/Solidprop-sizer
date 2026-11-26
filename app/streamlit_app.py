@@ -12,7 +12,7 @@ import streamlit as st
 
 from solidprop.compare import (check_fit, compare_motors, impulse_sigma_from_range, override_propellant_mass,
                                spread_stats, summarize, to_dataframe)
-from solidprop.dispersion import DispersionSpec, run_monte_carlo
+from solidprop.dispersion import DispersionSpec, run_monte_carlo, sensitivity
 from solidprop.flight import RocketSpec, simulate_ascent
 from solidprop.motor_data import compute_indicators, load_eng
 from solidprop.nozzle import NozzleInputs, evaluate
@@ -337,7 +337,7 @@ with tab_motors:
         blocked = table[table["Fit"].str.startswith("Too")]["Motor"].tolist()
         if blocked:
             st.error("Do not fit the motor mount and were not flown: " + ", ".join(blocked))
-        st.dataframe(table, hide_index=True)
+        st.dataframe(table.astype(object).where(table.notna(), "-"), hide_index=True)
         flown = table[~table["Fit"].str.startswith("Too")]
         low = flown[flown["Rail exit [m/s]"].fillna(0) < min_rail]["Motor"].tolist()
         if low:
@@ -351,3 +351,22 @@ with tab_motors:
         st.pyplot(fig)
         st.caption("1-DOF vertical model, no wind. Good for ranking motors, not for predicting "
                    "the absolute altitude of a real flight.")
+
+# ------------------------------------------------------------ sensitivity --
+with tab_disp:
+    st.markdown("---")
+    st.markdown("**What drives the apogee scatter?**")
+    sens = sensitivity(mc)
+    labels = {"impulse": "Motor impulse", "mass": "Rocket mass", "cd": "Drag coefficient"}
+    names = [labels.get(k, k) for k in sens]
+    shares = [sens[k]["variance_share"] * 100 for k in sens]
+    fig, ax = plt.subplots(figsize=(8, 2.6))
+    ax.barh(names, shares)
+    ax.set_xlabel("Share of apogee variance [%]")
+    ax.set_xlim(0, 100)
+    ax.grid(True, axis="x", alpha=0.3)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.caption("Share of variance = squared correlation between each sampled input and the apogee, "
+               "normalised to 100 %. It depends on the dispersions chosen in the sidebar and is a "
+               "ranking of influence, not an exact decomposition.")

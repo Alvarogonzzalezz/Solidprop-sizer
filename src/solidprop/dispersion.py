@@ -61,3 +61,22 @@ def run_monte_carlo(
         res = simulate_ascent(curve, r, thrust_scale=k_i[i], dt=dt)
         apo[i], vmax[i] = res.apogee, res.max_velocity
     return DispersionResult(apo, vmax, {"impulse": k_i, "mass": k_m, "cd": k_c})
+
+
+def sensitivity(result: DispersionResult) -> dict[str, dict[str, float]]:
+    """Which input drives the apogee scatter?
+
+    Returns, for each sampled input, its linear correlation with the apogee and its
+    approximate share of the apogee variance (r^2 normalised to 100 %). The shares are
+    exact only for independent inputs and a roughly linear response, which holds for
+    the small dispersions used here; treat them as a ranking, not as exact numbers.
+    """
+    r = {}
+    for name, values in result.inputs.items():
+        if np.std(values) == 0.0 or np.std(result.apogee) == 0.0:
+            r[name] = 0.0
+        else:
+            r[name] = float(np.corrcoef(values, result.apogee)[0, 1])
+    total = sum(v * v for v in r.values())
+    return {name: {"correlation": v, "variance_share": (v * v / total if total > 0 else 0.0)}
+            for name, v in r.items()}
