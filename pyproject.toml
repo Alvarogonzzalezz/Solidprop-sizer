@@ -2,7 +2,7 @@
 name = "solidprop-sizer"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "pandas", "matplotlib", "scikit-learn", "streamlit"]
+dependencies = ["numpy", "scipy", "pandas", "matplotlib", "streamlit"]
 
 [build-system]
 requires = ["setuptools>=68"]

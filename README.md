@@ -50,7 +50,7 @@ detects this mismatch, flags the file and lets the user override the propellant 
     pip install -e .
     streamlit run app/streamlit_app.py
 
-Run the tests:
+Run the tests (needs `pip install pytest`):
 
     pytest
 
