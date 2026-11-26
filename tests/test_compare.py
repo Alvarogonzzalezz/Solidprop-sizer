@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from solidprop.compare import (compare_motors, impulse_sigma_from_range,
+from solidprop.compare import (check_fit, compare_motors, impulse_sigma_from_range,
                                override_propellant_mass, spread_stats, summarize,
                                to_dataframe)
 from solidprop.flight import RocketSpec
@@ -82,3 +82,31 @@ def test_motor_comparison_too_heavy_rocket_does_not_lift_off():
     df = compare_motors({"d9": load_eng(DATA)}, RocketSpec(5.0, 0.0416, 0.5))
     assert df.loc[0, "Apogee [m]"] == 0.0
     assert df.loc[0, "Rail exit [m/s]"] is None or np.isnan(df.loc[0, "Rail exit [m/s]"])
+
+
+def test_fit_ok_for_matching_motor():
+    c = replace(load_eng(DATA), diameter_mm=18.0, length_mm=70.0)
+    assert check_fit(c, 18.0, 100.0) == "OK"
+
+
+def test_fit_rejects_wider_or_longer_motor():
+    c = replace(load_eng(DATA), diameter_mm=24.0, length_mm=70.0)
+    assert check_fit(c, 18.0, 100.0) == "Too wide"
+    c2 = replace(load_eng(DATA), diameter_mm=18.0, length_mm=120.0)
+    assert check_fit(c2, 18.0, 100.0) == "Too long"
+    c3 = replace(load_eng(DATA), diameter_mm=29.0, length_mm=120.0)
+    assert check_fit(c3, 18.0, 100.0) == "Too wide and long"
+
+
+def test_fit_flags_adapter_for_much_narrower_motor():
+    c = replace(load_eng(DATA), diameter_mm=13.0, length_mm=50.0)
+    assert check_fit(c, 18.0, 100.0) == "Needs adapter"
+
+
+def test_motor_comparison_does_not_fly_motors_that_do_not_fit():
+    ok = replace(load_eng(DATA), diameter_mm=18.0, length_mm=70.0)
+    big = replace(ok, diameter_mm=29.0, thrust=ok.thrust * 5)
+    df = compare_motors({"ok": ok, "big": big}, RocketSpec(0.10, 0.0416, 0.5),
+                        mount_diameter_mm=18.0, mount_length_mm=100.0)
+    assert df.loc[0, "Fit"] == "OK" and df.loc[0, "Apogee [m]"] > 0
+    assert df.loc[1, "Fit"] == "Too wide" and np.isnan(df.loc[1, "Apogee [m]"])

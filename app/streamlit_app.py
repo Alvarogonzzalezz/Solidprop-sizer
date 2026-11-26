@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
-from solidprop.compare import (compare_motors, impulse_sigma_from_range, override_propellant_mass,
+from solidprop.compare import (check_fit, compare_motors, impulse_sigma_from_range, override_propellant_mass,
                                spread_stats, summarize, to_dataframe)
 from solidprop.dispersion import DispersionSpec, run_monte_carlo
 from solidprop.flight import RocketSpec, simulate_ascent
@@ -38,6 +38,8 @@ with st.sidebar:
     st.header("2. Rocket")
     m_dry_g = st.number_input("Mass without motor [g]", min_value=10.0, max_value=5000.0, value=100.0, step=5.0)
     diam_mm = st.number_input("Body diameter [mm]", min_value=10.0, max_value=300.0, value=41.6, step=0.5)
+    mount_d = st.number_input("Motor mount inner diameter [mm]", min_value=5.0, max_value=150.0, value=18.0, step=0.5)
+    mount_l = st.number_input("Motor mount max length [mm]", min_value=20.0, max_value=1000.0, value=100.0, step=5.0)
     cd = st.slider("Drag coefficient Cd", min_value=0.2, max_value=1.2, value=0.5, step=0.05)
     rail_m = st.number_input("Launch rail length [m]", min_value=0.3, max_value=5.0, value=1.0, step=0.1)
     or_apogee = st.number_input("OpenRocket apogee [m] (0 = skip)", min_value=0.0, max_value=20000.0, value=0.0, step=10.0)
@@ -73,6 +75,13 @@ flight = simulate_ascent(curve, rocket)
 spec = DispersionSpec(impulse=s_imp / 100.0, mass=s_mass / 100.0, cd=s_cd / 100.0)
 mc = run_monte_carlo(curve, rocket, spec, n=n_runs)
 mc_summary = mc.summary(mc.apogee)
+
+fit_status = check_fit(curve, mount_d, mount_l)
+if fit_status.startswith("Too"):
+    st.error(f"{curve.name} ({curve.diameter_mm:.0f} x {curve.length_mm:.0f} mm) does not fit the motor mount "
+             f"({mount_d:.1f} x {mount_l:.0f} mm): {fit_status.lower()}. Results below are not valid for this rocket.")
+elif fit_status == "Needs adapter":
+    st.warning("The motor is clearly narrower than the mount: an adapter is needed (its mass is not included).")
 
 measured_sigma = None  # set in the "Curve comparison" tab when >= 2 curves are loaded
 
@@ -324,13 +333,17 @@ with tab_motors:
     if len(motors) < 2:
         st.info("Add at least two motors to compare.")
     else:
-        table = compare_motors(motors, rocket)
+        table = compare_motors(motors, rocket, mount_diameter_mm=mount_d, mount_length_mm=mount_l)
+        blocked = table[table["Fit"].str.startswith("Too")]["Motor"].tolist()
+        if blocked:
+            st.error("Do not fit the motor mount and were not flown: " + ", ".join(blocked))
         st.dataframe(table, hide_index=True)
-        low = table[table["Rail exit [m/s]"].fillna(0) < min_rail]["Motor"].tolist()
+        flown = table[~table["Fit"].str.startswith("Too")]
+        low = flown[flown["Rail exit [m/s]"].fillna(0) < min_rail]["Motor"].tolist()
         if low:
             st.warning("Rail exit speed below the minimum in: " + ", ".join(low))
         fig, ax = plt.subplots(figsize=(8, 3.5))
-        ax.bar(table["Motor"], table["Apogee [m]"])
+        ax.bar(flown["Motor"], flown["Apogee [m]"])
         ax.set_ylabel("Apogee [m]")
         ax.grid(True, axis="y", alpha=0.3)
         plt.setp(ax.get_xticklabels(), rotation=15, ha="right")

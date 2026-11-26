@@ -111,20 +111,53 @@ def impulse_sigma_from_range(summaries: list[CurveSummary]) -> float:
     return (max(vals) - min(vals)) / 2.0 / float(np.mean(vals))
 
 
-def compare_motors(curves: dict[str, ThrustCurve], rocket: RocketSpec, dt: float = 0.005) -> pd.DataFrame:
-    """Fly the same rocket with different motors and tabulate the results."""
+def check_fit(curve: ThrustCurve, mount_diameter_mm: float, mount_length_mm: float,
+              tol_mm: float = 1.0) -> str:
+    """Does the motor fit the rocket's motor mount?
+
+    Returns "OK", "Needs adapter" (motor clearly narrower than the mount), or a text
+    starting with "Too" when it physically cannot be used (too wide and/or too long).
+    """
+    problems = []
+    if curve.diameter_mm > mount_diameter_mm + 0.01:
+        problems.append("wide")
+    if curve.length_mm > mount_length_mm + 0.01:
+        problems.append("long")
+    if problems:
+        return "Too " + " and ".join(problems)
+    if curve.diameter_mm < mount_diameter_mm - tol_mm:
+        return "Needs adapter"
+    return "OK"
+
+
+def compare_motors(curves: dict[str, ThrustCurve], rocket: RocketSpec, dt: float = 0.005,
+                   mount_diameter_mm: float | None = None,
+                   mount_length_mm: float | None = None) -> pd.DataFrame:
+    """Fly the same rocket with different motors and tabulate the results.
+
+    If the motor-mount size is given, motors that physically do not fit are not flown
+    (their results are left empty) and a "Fit" column explains why.
+    """
+    check = mount_diameter_mm is not None and mount_length_mm is not None
     rows = []
     for label, curve in curves.items():
         ind = compute_indicators(curve)
-        fl = simulate_ascent(curve, rocket, dt=dt)
-        rows.append({
-            "Motor": label,
-            "Total impulse [N s]": round(ind.total_impulse, 2),
-            "Avg thrust [N]": round(ind.avg_thrust, 2),
-            "Apogee [m]": round(fl.apogee, 0),
-            "Max velocity [m/s]": round(fl.max_velocity, 0),
-            "Max accel [g]": round(fl.max_accel_g, 1),
-            "Thrust/weight": round(fl.thrust_to_weight, 1),
-            "Rail exit [m/s]": None if np.isnan(fl.rail_exit_velocity) else round(fl.rail_exit_velocity, 1),
-        })
+        fit = check_fit(curve, mount_diameter_mm, mount_length_mm) if check else None
+        row = {"Motor": label, "Total impulse [N s]": round(ind.total_impulse, 2),
+               "Avg thrust [N]": round(ind.avg_thrust, 2)}
+        if fit is not None and fit.startswith("Too"):
+            row.update({"Apogee [m]": None, "Max velocity [m/s]": None, "Max accel [g]": None,
+                        "Thrust/weight": None, "Rail exit [m/s]": None})
+        else:
+            fl = simulate_ascent(curve, rocket, dt=dt)
+            row.update({
+                "Apogee [m]": round(fl.apogee, 0),
+                "Max velocity [m/s]": round(fl.max_velocity, 0),
+                "Max accel [g]": round(fl.max_accel_g, 1),
+                "Thrust/weight": round(fl.thrust_to_weight, 1),
+                "Rail exit [m/s]": None if np.isnan(fl.rail_exit_velocity) else round(fl.rail_exit_velocity, 1),
+            })
+        if fit is not None:
+            row["Fit"] = fit
+        rows.append(row)
     return pd.DataFrame(rows)
