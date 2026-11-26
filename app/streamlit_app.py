@@ -1,0 +1,194 @@
+"""Interactive dashboard: motor analysis, flight prediction, dispersion, nozzle sizing.
+
+Run with:  streamlit run app/streamlit_app.py
+"""
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import streamlit as st
+
+from solidprop.dispersion import DispersionSpec, run_monte_carlo
+from solidprop.flight import RocketSpec, simulate_ascent
+from solidprop.motor_data import compute_indicators, load_eng
+from solidprop.nozzle import NozzleInputs, evaluate
+from solidprop.report import build_report
+
+DEFAULT_MOTOR = Path(__file__).resolve().parents[1] / "tests" / "data" / "klima_d9_sample.eng"
+
+st.set_page_config(page_title="solidprop-sizer", layout="wide")
+st.title("Solid rocket motor pre-sizing dashboard")
+st.caption("Motor indicators - flight prediction - dispersion - nozzle sizing - report")
+
+# ---------------------------------------------------------------- sidebar --
+with st.sidebar:
+    st.header("1. Motor")
+    source = st.radio("Thrust curve", ["Klima D9 (built-in)", "Upload .eng file"])
+    upload = None
+    if source == "Upload .eng file":
+        upload = st.file_uploader("RASP .eng file (ThrustCurve.org / OpenRocket)", type=["eng"])
+
+    st.header("2. Rocket")
+    m_dry_g = st.number_input("Mass without motor [g]", min_value=10.0, max_value=5000.0, value=100.0, step=5.0)
+    diam_mm = st.number_input("Body diameter [mm]", min_value=10.0, max_value=300.0, value=41.6, step=0.5)
+    cd = st.slider("Drag coefficient Cd", min_value=0.2, max_value=1.2, value=0.5, step=0.05)
+    rail_m = st.number_input("Launch rail length [m]", min_value=0.3, max_value=5.0, value=1.0, step=0.1)
+    or_apogee = st.number_input("OpenRocket apogee [m] (0 = skip)", min_value=0.0, max_value=20000.0, value=0.0, step=10.0)
+
+    st.header("3. Dispersion (1 sigma)")
+    s_imp = st.slider("Motor impulse [%]", min_value=0.0, max_value=10.0, value=3.0, step=0.5)
+    s_mass = st.slider("Rocket mass [%]", min_value=0.0, max_value=10.0, value=3.0, step=0.5)
+    s_cd = st.slider("Drag coefficient [%]", min_value=0.0, max_value=40.0, value=15.0, step=1.0)
+    n_runs = st.slider("Monte Carlo runs", min_value=50, max_value=1000, value=200, step=50)
+
+# ------------------------------------------------------------ load motor --
+try:
+    if upload is not None:
+        with tempfile.NamedTemporaryFile(suffix=".eng", delete=False) as tmp:
+            tmp.write(upload.getvalue())
+        curve = load_eng(tmp.name)
+    else:
+        curve = load_eng(DEFAULT_MOTOR)
+except Exception as exc:  # noqa: BLE001 - show any parsing problem to the user
+    st.error(f"Could not read the motor file: {exc}")
+    st.stop()
+
+indicators = compute_indicators(curve)
+rocket = RocketSpec(m_dry=m_dry_g / 1000.0, diameter=diam_mm / 1000.0, cd=cd, rail_length=rail_m)
+flight = simulate_ascent(curve, rocket)
+spec = DispersionSpec(impulse=s_imp / 100.0, mass=s_mass / 100.0, cd=s_cd / 100.0)
+mc = run_monte_carlo(curve, rocket, spec, n=n_runs)
+mc_summary = mc.summary(mc.apogee)
+
+tab_motor, tab_flight, tab_disp, tab_nozzle, tab_report = st.tabs(
+    ["Motor", "Flight", "Dispersion", "Nozzle design", "Report"]
+)
+
+# ------------------------------------------------------------------ motor --
+with tab_motor:
+    st.subheader(f"Motor {curve.name}")
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Total impulse", f"{indicators.total_impulse:.1f} N s")
+    c2.metric("Burn time", f"{indicators.burn_time:.2f} s")
+    c3.metric("Average thrust", f"{indicators.avg_thrust:.1f} N")
+    c4.metric("Peak thrust", f"{indicators.peak_thrust:.1f} N")
+    c5.metric("Delivered Isp", f"{indicators.isp_delivered:.0f} s")
+
+    fig, ax = plt.subplots(figsize=(8, 3.5))
+    ax.plot(curve.time, curve.thrust, marker="o", markersize=3)
+    ax.axhline(indicators.avg_thrust, linestyle="--", label="Average thrust")
+    ax.set_xlabel("Time [s]")
+    ax.set_ylabel("Thrust [N]")
+    ax.grid(True, alpha=0.3)
+    ax.legend()
+    st.pyplot(fig)
+    st.caption("Total impulse is the area under the curve; Isp = impulse / (propellant mass x g0).")
+
+# ----------------------------------------------------------------- flight --
+with tab_flight:
+    st.subheader("Predicted vertical flight")
+    if flight.apogee <= 0.0:
+        st.error("The rocket never lifts off: thrust is below its weight. Reduce the mass or use a bigger motor.")
+    else:
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Apogee", f"{flight.apogee:.0f} m")
+        c2.metric("Max velocity", f"{flight.max_velocity:.0f} m/s")
+        c3.metric("Max acceleration", f"{flight.max_accel_g:.1f} g")
+        c4.metric("Thrust/weight (peak)", f"{flight.thrust_to_weight:.1f}")
+        rail_v = flight.rail_exit_velocity
+        c5.metric("Rail exit speed", "n/a" if np.isnan(rail_v) else f"{rail_v:.1f} m/s")
+
+        if or_apogee > 0:
+            diff = (flight.apogee - or_apogee) / or_apogee * 100
+            st.info(f"OpenRocket apogee: {or_apogee:.0f} m. This model: {flight.apogee:.0f} m ({diff:+.1f} %).")
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 3.8))
+        ax1.plot(flight.time, flight.altitude)
+        ax1.axvline(flight.burnout_time, linestyle="--", label="Burnout")
+        ax1.set_xlabel("Time [s]")
+        ax1.set_ylabel("Altitude [m]")
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
+        ax2.plot(flight.time, flight.velocity)
+        ax2.axvline(flight.burnout_time, linestyle="--")
+        ax2.set_xlabel("Time [s]")
+        ax2.set_ylabel("Velocity [m/s]")
+        ax2.grid(True, alpha=0.3)
+        fig.tight_layout()
+        st.pyplot(fig)
+        st.caption(
+            "1-DOF vertical model: no wind, constant Cd, no stability analysis. "
+            "Check your competition rules for minimum thrust-to-weight and rail-exit speed."
+        )
+
+# ------------------------------------------------------------- dispersion --
+with tab_disp:
+    st.subheader(f"Monte Carlo dispersion ({n_runs} flights)")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Mean apogee", f"{mc_summary['mean']:.0f} m")
+    c2.metric("Std deviation", f"{mc_summary['std']:.0f} m")
+    c3.metric("90 % interval", f"{mc_summary['p5']:.0f} - {mc_summary['p95']:.0f} m")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 3.8))
+    ax1.hist(mc.apogee, bins=25)
+    ax1.axvline(mc_summary["p5"], linestyle="--")
+    ax1.axvline(mc_summary["p95"], linestyle="--")
+    ax1.set_xlabel("Apogee [m]")
+    ax1.set_ylabel("Number of flights")
+    ax2.scatter((mc.inputs["impulse"] - 1) * 100, mc.apogee, s=8)
+    ax2.set_xlabel("Impulse deviation [%]")
+    ax2.set_ylabel("Apogee [m]")
+    ax2.grid(True, alpha=0.3)
+    fig.tight_layout()
+    st.pyplot(fig)
+    st.caption("Each dot is one simulated flight with randomly perturbed impulse, mass and Cd.")
+
+# ----------------------------------------------------------------- nozzle --
+with tab_nozzle:
+    st.subheader("Ideal nozzle sizing (isentropic model)")
+    st.caption("Theoretical tool. Default values describe a large composite-propellant motor, NOT the Klima D9 (a 20 N s hobby motor), so results are not comparable with the Motor tab.")
+    a, b = st.columns(2)
+    with a:
+        p_bar = st.slider("Chamber pressure [bar]", min_value=5.0, max_value=150.0, value=70.0, step=1.0)
+        t_c = st.slider("Chamber temperature [K]", min_value=1500.0, max_value=3800.0, value=3300.0, step=50.0)
+        gamma = st.slider("Gamma [-]", min_value=1.10, max_value=1.40, value=1.20, step=0.01)
+        mol_w = st.slider("Gas molar mass [g/mol]", min_value=10.0, max_value=40.0, value=22.0, step=0.5)
+    with b:
+        d_t_mm = st.slider("Throat diameter [mm]", min_value=2.0, max_value=100.0, value=35.0, step=0.5)
+        eps = st.slider("Expansion ratio Ae/At [-]", min_value=1.5, max_value=60.0, value=10.0, step=0.5)
+        vacuum = st.checkbox("Vacuum (ambient pressure = 0)", value=False)
+
+    base = NozzleInputs(
+        p_c=p_bar * 1e5, t_c=t_c, gamma=gamma, r_gas=8314.46 / mol_w,
+        a_t=np.pi * (d_t_mm / 1000.0) ** 2 / 4.0, eps=eps, p_a=0.0 if vacuum else 101_325.0,
+    )
+    perf = evaluate(base)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Thrust", f"{perf.thrust:.0f} N")
+    c2.metric("Isp", f"{perf.isp:.0f} s")
+    c3.metric("Mass flow", f"{perf.mdot:.2f} kg/s")
+    c4.metric("Exit Mach", f"{perf.mach_e:.2f}")
+
+    eps_axis = np.linspace(2, 60, 80)
+    isp_axis = [evaluate(replace(base, eps=float(e))).isp for e in eps_axis]
+    fig, ax = plt.subplots(figsize=(8, 3.5))
+    ax.plot(eps_axis, isp_axis)
+    ax.axvline(eps, linestyle="--", label="Your design")
+    ax.set_xlabel("Expansion ratio Ae/At [-]")
+    ax.set_ylabel("Isp [s]")
+    ax.grid(True, alpha=0.3)
+    ax.legend()
+    st.pyplot(fig)
+
+# ----------------------------------------------------------------- report --
+with tab_report:
+    st.subheader("Automatic technical summary")
+    report_md = build_report(
+        curve.name, indicators, rocket, flight, mc_summary,
+        openrocket_apogee=or_apogee if or_apogee > 0 else None,
+    )
+    st.markdown(report_md)
+    st.download_button("Download report (.md)", data=report_md,
+                       file_name=f"report_{curve.name}.md", mime="text/markdown")
