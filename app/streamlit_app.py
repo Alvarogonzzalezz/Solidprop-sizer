@@ -10,6 +10,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
+from solidprop.compare import (compare_motors, impulse_sigma_from_range, override_propellant_mass,
+                               spread_stats, summarize, to_dataframe)
 from solidprop.dispersion import DispersionSpec, run_monte_carlo
 from solidprop.flight import RocketSpec, simulate_ascent
 from solidprop.motor_data import compute_indicators, load_eng
@@ -29,6 +31,9 @@ with st.sidebar:
     upload = None
     if source == "Upload .eng file":
         upload = st.file_uploader("RASP .eng file (ThrustCurve.org / OpenRocket)", type=["eng"])
+
+    m_prop_g = st.number_input("Propellant mass override [g] (0 = use file header)",
+                               min_value=0.0, max_value=500.0, value=0.0, step=0.5)
 
     st.header("2. Rocket")
     m_dry_g = st.number_input("Mass without motor [g]", min_value=10.0, max_value=5000.0, value=100.0, step=5.0)
@@ -55,6 +60,13 @@ except Exception as exc:  # noqa: BLE001 - show any parsing problem to the user
     st.error(f"Could not read the motor file: {exc}")
     st.stop()
 
+if m_prop_g > 0:
+    try:
+        curve = override_propellant_mass(curve, m_prop_g / 1000.0)
+    except ValueError as exc:
+        st.error(str(exc))
+        st.stop()
+
 indicators = compute_indicators(curve)
 rocket = RocketSpec(m_dry=m_dry_g / 1000.0, diameter=diam_mm / 1000.0, cd=cd, rail_length=rail_m)
 flight = simulate_ascent(curve, rocket)
@@ -62,8 +74,10 @@ spec = DispersionSpec(impulse=s_imp / 100.0, mass=s_mass / 100.0, cd=s_cd / 100.
 mc = run_monte_carlo(curve, rocket, spec, n=n_runs)
 mc_summary = mc.summary(mc.apogee)
 
-tab_motor, tab_flight, tab_disp, tab_nozzle, tab_report = st.tabs(
-    ["Motor", "Flight", "Dispersion", "Nozzle design", "Report"]
+measured_sigma = None  # set in the "Curve comparison" tab when >= 2 curves are loaded
+
+tab_motor, tab_compare, tab_motors, tab_flight, tab_disp, tab_nozzle, tab_report = st.tabs(
+    ["Motor", "Curve comparison", "Motor comparison", "Flight", "Dispersion", "Nozzle design", "Report"]
 )
 
 # ------------------------------------------------------------------ motor --
@@ -192,3 +206,135 @@ with tab_report:
     st.markdown(report_md)
     st.download_button("Download report (.md)", data=report_md,
                        file_name=f"report_{curve.name}.md", mime="text/markdown")
+
+# ---------------------------------------------------------------- compare --
+with tab_compare:
+    st.subheader("Compare thrust curves of the same motor")
+    st.caption(
+        "Upload two or more .eng files of the same motor (different sources or test dates). "
+        "Make sure they are independent measurements: the same test published in two "
+        "formats is a duplicate, not two data points."
+    )
+    files = st.file_uploader("RASP .eng files", type=["eng"], accept_multiple_files=True,
+                             key="compare_files")
+    use_builtin = st.checkbox("Include the built-in Klima D9 sample", value=False)
+    cert_g = st.number_input("Certified propellant mass [g] (0 = use each file's header)",
+                             min_value=0.0, max_value=500.0, value=16.0, step=0.5)
+
+    curves = {}
+    if use_builtin:
+        curves["Built-in sample"] = load_eng(DEFAULT_MOTOR)
+    for f in files:
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".eng", delete=False) as tmp:
+                tmp.write(f.getvalue())
+            curves[f.name] = load_eng(tmp.name)
+        except Exception as exc:  # noqa: BLE001 - report the bad file, keep the rest
+            st.warning(f"Could not read {f.name}: {exc}")
+
+    if len(curves) < 2:
+        st.info("Add at least two curves to compare.")
+    else:
+        try:
+            sums = summarize(curves, m_prop_certified=cert_g / 1000.0 if cert_g > 0 else None)
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
+        st.dataframe(to_dataframe(sums), hide_index=True)
+        measured_sigma = impulse_sigma_from_range(sums)
+
+        flagged = [s.label for s in sums if s.header_mismatch]
+        if flagged:
+            st.warning(
+                "Header propellant mass differs from the certified value in: "
+                + ", ".join(flagged)
+                + ". The certified mass was used for Isp; check the file before trusting it."
+            )
+
+        fig, ax = plt.subplots(figsize=(8, 3.5))
+        for label, c in curves.items():
+            ax.plot(c.time, c.thrust, marker="o", markersize=3, label=label)
+        ax.set_xlabel("Time [s]")
+        ax.set_ylabel("Thrust [N]")
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+        st.pyplot(fig)
+
+        rows = []
+        for name, key in [("Total impulse [N s]", "total_impulse"),
+                          ("Average thrust [N]", "avg_thrust"),
+                          ("Burn time [s]", "burn_time")]:
+            s = spread_stats([getattr(x, key) for x in sums])
+            rows.append({
+                "Indicator": name, "n": s["n"], "Mean": round(s["mean"], 2),
+                "Min": round(s["min"], 2), "Max": round(s["max"], 2),
+                "Range [%]": round(s["range_pct"], 1),
+                "Std": None if s["std"] is None else round(s["std"], 2),
+            })
+        st.markdown("**Spread between curves**")
+        st.dataframe(rows, hide_index=True)
+        if len(curves) < 3:
+            st.caption("With fewer than 3 curves only the range is reported; "
+                       "a standard deviation would not be meaningful.")
+
+# ------------------------------------------- dispersion from measured spread --
+with tab_disp:
+    st.markdown("---")
+    st.markdown("**Dispersion using the impulse spread measured between real curves**")
+    if measured_sigma is None:
+        st.info("Load at least two independent curves in the 'Curve comparison' tab to use "
+                "their measured impulse spread here.")
+    else:
+        spec_m = DispersionSpec(impulse=measured_sigma, mass=s_mass / 100.0, cd=s_cd / 100.0)
+        mc_m = run_monte_carlo(curve, rocket, spec_m, n=n_runs)
+        sm = mc_m.summary(mc_m.apogee)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Impulse sigma (measured)", f"{measured_sigma * 100:.1f} %")
+        c2.metric("Std deviation", f"{sm['std']:.0f} m", f"{sm['std'] - mc_summary['std']:+.0f} m vs slider")
+        c3.metric("90 % interval", f"{sm['p5']:.0f} - {sm['p95']:.0f} m")
+        st.caption(
+            "Impulse sigma = half the range between the loaded curves divided by their mean. "
+            "With 2 curves this is a rough estimate, not a statistical standard deviation. "
+            "Mass and Cd dispersions still come from the sliders."
+        )
+
+# ------------------------------------------------------- motor comparison --
+with tab_motors:
+    st.subheader("Same rocket, different motors")
+    st.caption("Uses the rocket defined in the sidebar (mass, diameter, Cd, rail). "
+               "Each motor's own mass from its file header is used, so check the header "
+               "of any flagged file.")
+    mfiles = st.file_uploader("Motor .eng files (one per motor)", type=["eng"],
+                              accept_multiple_files=True, key="motor_files")
+    include_current = st.checkbox("Include the motor selected in the sidebar", value=True)
+    min_rail = st.number_input("Minimum rail exit speed [m/s] (set from your competition rules)",
+                               min_value=0.0, max_value=100.0, value=15.0, step=1.0)
+
+    motors = {}
+    if include_current:
+        motors[f"{curve.name} (sidebar)"] = curve
+    for f in mfiles:
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".eng", delete=False) as tmp:
+                tmp.write(f.getvalue())
+            motors[f.name] = load_eng(tmp.name)
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"Could not read {f.name}: {exc}")
+
+    if len(motors) < 2:
+        st.info("Add at least two motors to compare.")
+    else:
+        table = compare_motors(motors, rocket)
+        st.dataframe(table, hide_index=True)
+        low = table[table["Rail exit [m/s]"].fillna(0) < min_rail]["Motor"].tolist()
+        if low:
+            st.warning("Rail exit speed below the minimum in: " + ", ".join(low))
+        fig, ax = plt.subplots(figsize=(8, 3.5))
+        ax.bar(table["Motor"], table["Apogee [m]"])
+        ax.set_ylabel("Apogee [m]")
+        ax.grid(True, axis="y", alpha=0.3)
+        plt.setp(ax.get_xticklabels(), rotation=15, ha="right")
+        fig.tight_layout()
+        st.pyplot(fig)
+        st.caption("1-DOF vertical model, no wind. Good for ranking motors, not for predicting "
+                   "the absolute altitude of a real flight.")
