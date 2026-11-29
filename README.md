@@ -39,8 +39,11 @@ detects this mismatch, flags the file and lets the user override the propellant 
   and the impulse sigma derived from it is a rough estimate.
 - Duplicates of the same test in different formats (RASP/RockSim) are not independent data.
 - The flight model has not yet been compared with OpenRocket. That comparison is planned.
-- Motor indicators were checked against the published manufacturer values (impulse, burn time,
-  average thrust, Isp; within about 1 %).
+- Motor indicators reproduce the published manufacturer values (impulse, burn time, average
+  thrust, Isp; within about 1 %). The curve and the published values come from the same source,
+  so this checks the calculation, not the motor.
+- The 3.0 % impulse spread between the two D9 curves also includes differences in sampling and in
+  how each file ends (the 2026 curve ends at 2 N, not 0 N), so it is not a pure motor-to-motor scatter.
 
 ## Run it
 

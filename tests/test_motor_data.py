@@ -16,7 +16,7 @@ def test_header_is_parsed():
 
 def test_total_impulse_close_to_certified_20_ns():
     ind = compute_indicators(load_eng(DATA))
-    assert math.isclose(ind.total_impulse, 20.0, rel_tol=0.05)  # certified: 20.0 Ns
+    assert math.isclose(ind.total_impulse, 20.0, rel_tol=0.01)  # certified: 20.0 Ns
 
 
 def test_burn_time_and_peak():
@@ -27,4 +27,4 @@ def test_burn_time_and_peak():
 
 def test_delivered_isp_close_to_published_127_s():
     ind = compute_indicators(load_eng(DATA))
-    assert math.isclose(ind.isp_delivered, 127.0, rel_tol=0.05)
+    assert math.isclose(ind.isp_delivered, 127.0, rel_tol=0.01)
